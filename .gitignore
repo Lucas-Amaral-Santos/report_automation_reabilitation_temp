@@ -1,0 +1,4 @@
+.venv/
+./config_env.py
+*.html
+*.pdf
