@@ -1,4 +1,5 @@
+__pycache__/
 .venv/
-./config_env.py
+config_env.py
 *.html
 *.pdf
