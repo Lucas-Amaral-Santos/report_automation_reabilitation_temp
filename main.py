@@ -20,13 +20,20 @@ import os
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Dict, Tuple, Optional, List, Any
-
 import numpy as np
 import pandas as pd
+import html as _html
+import json as _json
+import base64 as _base64
 from sqlalchemy import create_engine, text
 from config_env import DB_URL, TABLE_NAME
-
-
+import matplotlib.pyplot as plt
+import seaborn as sns
+import io
+import matplotlib.pyplot as plt
+import seaborn as sns
+import io
+import base64
 # =========================
 # CONFIG
 # =========================
@@ -35,7 +42,7 @@ DATE_COL = "Data"
 PATIENT_COL = "Atendido"
 PRO_COL = "Profissional"
 SECTOR_COL = "Setor"
-INSURANCE_COL = "Convênio"
+INSURANCE_COL = "Convênio.1"
 SHIFT_COL = "Turno"
 ABSENCE_COL = "Falta"
 
@@ -137,7 +144,6 @@ class WindowResult:
 
     by_professional: pd.DataFrame
 
-
 def _date_ranges(asof: date, days: int) -> Tuple[Tuple[date, date], Tuple[date, date]]:
     cur_start = asof - timedelta(days=days)
     cur_end = asof
@@ -231,7 +237,6 @@ def compute_summary(df: pd.DataFrame, asof: date, label: str, days: int) -> pd.D
 
     return out
 
-
 def compare_by_dimension(df: pd.DataFrame, asof: date, days: int, dim_col: str, metric: str) -> pd.DataFrame:
     (b0, b1), (c0, c1) = _date_ranges(asof, days)
     base = _filter_range(df, b0, b1)
@@ -280,7 +285,6 @@ def compare_by_dimension(df: pd.DataFrame, asof: date, days: int, dim_col: str, 
 
     return out
 
-
 def build_window(df: pd.DataFrame, asof: date, label: str, days: int) -> WindowResult:
     (b0, b1), (c0, c1) = _date_ranges(asof, days)
     summary = compute_summary(df, asof, label, days)
@@ -317,7 +321,6 @@ def build_window(df: pd.DataFrame, asof: date, label: str, days: int) -> WindowR
         by_sector_patients=by_sector_patients,
         by_professional=pro,
     )
-
 
 # =========================
 # TOP 5 ALERTAS
@@ -469,56 +472,155 @@ def extract_top_alerts(w: WindowResult, top_n: int = 5) -> List[str]:
 
     return out
 
-
 # =========================
 # HTML REPORT (com abas)
 # =========================
 
-def df_to_html_table(df: pd.DataFrame, max_rows: int = 15, highlight_col: str = "Marcado como discrepante?") -> str:
+
+def heatmap_faltas_turno_dia(df: pd.DataFrame, start: date, end: date) -> str:
+    d = df[(df[DATE_COL] >= start) & (df[DATE_COL] < end)].copy()
+    d = d.dropna(subset=["turno_norm"])
+    if d.empty:
+        return ""
+
+    # dia da semana (pt-BR abreviação simples)
+    dow_map = {
+        0: "Seg", 1: "Ter", 2: "Qua", 3: "Qui", 4: "Sex", 5: "Sáb", 6: "Dom"
+    }
+    d["dow"] = pd.to_datetime(d[DATE_COL]).dt.dayofweek.map(dow_map)
+
+    pivot_total = d.pivot_table(index="turno_norm", columns="dow", values="is_falta", aggfunc="count", fill_value=0)
+    pivot_falta = d.pivot_table(index="turno_norm", columns="dow", values="is_falta", aggfunc="sum", fill_value=0)
+
+    taxa = (pivot_falta / pivot_total).replace([np.inf, -np.inf], np.nan)
+
+    # ordena colunas Seg..Dom se existirem
+    col_order = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+    taxa = taxa[[c for c in col_order if c in taxa.columns]]
+
+    if taxa.empty:
+        return ""
+
+    fig, ax = plt.subplots(figsize=(9, 4.5))
+    im = ax.imshow(taxa.values, aspect="auto", cmap="Reds")
+
+    ax.set_title("Heatmap — Taxa de falta (Turno × Dia da semana)")
+    ax.set_xlabel("Dia da semana")
+    ax.set_ylabel("Turno")
+
+    ax.set_xticks(range(taxa.shape[1]))
+    ax.set_xticklabels(taxa.columns.tolist())
+
+    ax.set_yticks(range(taxa.shape[0]))
+    ax.set_yticklabels(taxa.index.tolist())
+
+    # anotações em %
+    for i in range(taxa.shape[0]):
+        for j in range(taxa.shape[1]):
+            v = taxa.values[i, j]
+            txt = "—" if pd.isna(v) else f"{v*100:.1f}%"
+            ax.text(j, i, txt, ha="center", va="center", fontsize=9)
+
+    fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="Taxa de falta")
+    fig.tight_layout()
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=150)
+    plt.close(fig)
+    buf.seek(0)
+
+    img_b64 = base64.b64encode(buf.read()).decode("utf-8")
+    return f"<img src='data:image/png;base64,{img_b64}' style='max-width:50%; border-radius:12px; border:1px solid #eee;'/>"
+
+# def df_to_html_table(df: pd.DataFrame, max_rows: int = 15, highlight_col: str = "Marcado como discrepante?") -> str:
+#     d = df.copy()
+#     if highlight_col in d.columns:
+#         d[highlight_col] = d[highlight_col].astype(bool).map(_badge)
+#     if len(d) > max_rows:
+#         d = d.head(max_rows).copy()
+#     return d.to_html(index=False, border=0, escape=False, classes="table")
+
+# def df_to_html_table(df: pd.DataFrame, max_rows: int = 15, highlight_col: str = "Marcado como discrepante?") -> str:
+#     d = df.copy()
+
+#     # 1) badge na coluna principal (se existir)
+#     if highlight_col in d.columns:
+#         d[highlight_col] = d[highlight_col].astype(bool).map(_badge)
+
+#     # 2) ✅ badge em QUALQUER coluna de "discrepante" que esteja True/False
+#     #    (isso resolve 'Taxa de falta discrepante?' ficando True/False)
+#     for col in d.columns:
+#         if col == highlight_col:
+#             continue
+
+#         col_name = str(col).strip().lower()
+#         is_discrep_col = ("discrep" in col_name) or (col_name == "marcado como discrepante?")
+
+#         if not is_discrep_col:
+#             continue
+
+#         # tenta converter para bool (aceita True/False, 0/1, "true"/"false")
+#         s = d[col]
+#         if s.dtype == bool:
+#             d[col] = s.map(_badge)
+#         else:
+#             s_norm = s.astype("string").str.strip().str.lower()
+#             if s_norm.isin(["true", "false", "0", "1"]).any():
+#                 d[col] = s_norm.map({
+#                     "true": True, "1": True,
+#                     "false": False, "0": False
+#                 }).fillna(False).astype(bool).map(_badge)
+
+#     if len(d) > max_rows:
+#         d = d.head(max_rows).copy()
+
+#     return d.to_html(index=False, border=0, escape=False, classes="table")
+
+def df_to_html_table(df: pd.DataFrame, table_id: str, title: str, max_rows: int = 15,
+                     highlight_col: str = "Marcado como discrepante?") -> str:
     d = df.copy()
+
+    # badges
     if highlight_col in d.columns:
         d[highlight_col] = d[highlight_col].astype(bool).map(_badge)
-    if len(d) > max_rows:
-        d = d.head(max_rows).copy()
-    return d.to_html(index=False, border=0, escape=False, classes="table")
 
-
-def df_to_html_table(df: pd.DataFrame, max_rows: int = 15, highlight_col: str = "Marcado como discrepante?") -> str:
-    d = df.copy()
-
-    # 1) badge na coluna principal (se existir)
-    if highlight_col in d.columns:
-        d[highlight_col] = d[highlight_col].astype(bool).map(_badge)
-
-    # 2) ✅ badge em QUALQUER coluna de "discrepante" que esteja True/False
-    #    (isso resolve 'Taxa de falta discrepante?' ficando True/False)
     for col in d.columns:
         if col == highlight_col:
             continue
-
         col_name = str(col).strip().lower()
-        is_discrep_col = ("discrep" in col_name) or (col_name == "marcado como discrepante?")
+        if "discrep" in col_name or col_name == "marcado como discrepante?":
+            s = d[col]
+            if s.dtype == bool:
+                d[col] = s.map(_badge)
+            else:
+                s_norm = s.astype("string").str.strip().str.lower()
+                if s_norm.isin(["true", "false", "0", "1"]).any():
+                    d[col] = s_norm.map({"true": True, "1": True, "false": False, "0": False}).fillna(False).astype(bool).map(_badge)
 
-        if not is_discrep_col:
-            continue
+    # CSV (para download) - usa o DF original (sem badges), pra sair “limpo”
+    csv_bytes = df.to_csv(index=False).encode("utf-8-sig")  # utf-8-sig ajuda acentos no Excel
+    csv_b64 = _base64.b64encode(csv_bytes).decode("ascii")
+    safe_filename = "".join([c if c.isalnum() or c in " _-." else "_" for c in title]).strip().replace(" ", "_")
+    download_name = f"{safe_filename}.csv"
 
-        # tenta converter para bool (aceita True/False, 0/1, "true"/"false")
-        s = d[col]
-        if s.dtype == bool:
-            d[col] = s.map(_badge)
-        else:
-            s_norm = s.astype("string").str.strip().str.lower()
-            if s_norm.isin(["true", "false", "0", "1"]).any():
-                d[col] = s_norm.map({
-                    "true": True, "1": True,
-                    "false": False, "0": False
-                }).fillna(False).astype(bool).map(_badge)
+    # tabela (limitada visualmente)
+    view = d.head(max_rows).copy() if len(d) > max_rows else d
+    table_html = view.to_html(index=False, border=0, escape=False, classes="table", table_id=table_id)
 
-    if len(d) > max_rows:
-        d = d.head(max_rows).copy()
-
-    return d.to_html(index=False, border=0, escape=False, classes="table")
-
+    # bloco com botão + legenda
+    return f"""
+      <div class="tablehead">
+        <div>
+          <div class="tabletitle">{_html.escape(title)}</div>
+          <div class="tabledesc muted">Mostrando {min(len(df), max_rows)} de {len(df)} linhas (download contém tudo).</div>
+        </div>
+        <a class="dlbtn" download="{_html.escape(download_name)}"
+           href="data:text/csv;base64,{csv_b64}">
+           Baixar Excel (CSV)
+        </a>
+      </div>
+      {table_html}
+    """
 
 def _prep_table_generic(df: pd.DataFrame, dim_name: str, value_base: str, value_cur: str, is_rate: bool = False) -> pd.DataFrame:
     t = df.copy()
@@ -538,7 +640,7 @@ def _prep_table_generic(df: pd.DataFrame, dim_name: str, value_base: str, value_
 
     return t
 
-def render_report(windows: Dict[str, WindowResult], asof: date, pct_alert_percent: float) -> str:
+def render_report(df: pd.DataFrame, windows: Dict[str, WindowResult], asof: date, pct_alert_percent: float) -> str:
     css = f"""
     <style>
       body {{ font-family: Inter, Arial, sans-serif; margin: 26px; color: #111; line-height: 1.35; }}
@@ -593,6 +695,26 @@ def render_report(windows: Dict[str, WindowResult], asof: date, pct_alert_percen
         .tabs {{ display:none; }}
         .tabpanel {{ display:block; }}
       }}
+
+      .tablehead {{ display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-top: 10px; }}
+
+        .tabletitle {{ font-weight: 800; font-size: 13px; margin-bottom: 2px; }}
+
+        .dlbtn {{
+        border: 1px solid #e6e6e6;
+        background: #111;
+        color: #fff;
+        padding: 8px 12px;
+        border-radius: 12px;
+        text-decoration: none;
+        font-size: 13px;
+        font-weight: 800;
+        white-space: nowrap;
+        }}
+
+        .dlbtn:hover {{ opacity: 0.9; }}
+
+                    
     </style>
     """
 
@@ -674,13 +796,17 @@ def render_report(windows: Dict[str, WindowResult], asof: date, pct_alert_percen
     html.append("</div>")
 
     # helper interno: renderiza um painel do detalhamento (reaproveita sua lógica atual)
-    def _render_window_detail(w: WindowResult, label: str) -> str:
+    def _render_window_detail(df: pd.DataFrame, w: WindowResult, label: str) -> str:
         (b0, b1) = w.base_range
         (c0, c1) = w.cur_range
 
+        parts = []
+
         top5 = extract_top_alerts(w, top_n=5)
+
         top5_html = "<ul>" + "".join([f"<li>{item}</li>" for item in top5]) + "</ul>"
 
+        
         turno_raw = w.by_shift_appointments.sort_values("Marcado como discrepante?", ascending=False)
         conv_ag_raw = w.by_insurance_appointments.sort_values("Marcado como discrepante?", ascending=False)
         conv_pac_raw = w.by_insurance_patients.sort_values("Marcado como discrepante?", ascending=False)
@@ -738,7 +864,6 @@ def render_report(windows: Dict[str, WindowResult], asof: date, pct_alert_percen
             "Agendamentos discrepantes?", "Taxa de falta discrepante?",
         ] if c in pro.columns]
 
-        parts = []
         parts.append(f"<div class='muted'>Base: <b>{b0}</b>→<b>{b1}</b> • Atual: <b>{c0}</b>→<b>{c1}</b></div>")
 
         parts.append("<div class='section alertbox'>")
@@ -748,36 +873,70 @@ def render_report(windows: Dict[str, WindowResult], asof: date, pct_alert_percen
 
         parts.append("<div class='two'>")
         parts.append("<div class='section'><h3>Agendamentos por Turno</h3>" +
-                     df_to_html_table(turno[["Turno","Agendamentos (Base)","Agendamentos (Atual)","Variação (Δ abs)","Variação (Δ %)","Marcado como discrepante?"]], 15) +
+                     df_to_html_table(turno[["Turno","Agendamentos (Base)","Agendamentos (Atual)","Variação (Δ abs)","Variação (Δ %)","Marcado como discrepante?"]], 
+                                    table_id=f"turno_{label.replace(' ','_')}",
+                                    title=f"{label} — Agendamentos por Turno",
+                                    max_rows=15) +
                      "</div>")
         parts.append("<div class='section'><h3>Convênio — Agendamentos</h3>" +
-                     df_to_html_table(conv_ag[["Convênio","Agendamentos (Base)","Agendamentos (Atual)","Variação (Δ abs)","Variação (Δ %)","Marcado como discrepante?"]], 15) +
+                     df_to_html_table(conv_ag[["Convênio","Agendamentos (Base)","Agendamentos (Atual)","Variação (Δ abs)","Variação (Δ %)","Marcado como discrepante?"]], 
+                                    table_id=f"conv_ag_{label.replace(' ','_')}",
+                                    title=f"{label} — Convênio — Agendamentos",
+                                    max_rows=15) +
                      "</div>")
         parts.append("</div>")
 
         parts.append("<div class='two'>")
         parts.append("<div class='section'><h3>Setor — Agendamentos</h3>" +
-                     df_to_html_table(setor_ag[["Setor","Agendamentos (Base)","Agendamentos (Atual)","Variação (Δ abs)","Variação (Δ %)","Marcado como discrepante?"]], 15) +
+                     df_to_html_table(setor_ag[["Setor","Agendamentos (Base)","Agendamentos (Atual)","Variação (Δ abs)","Variação (Δ %)","Marcado como discrepante?"]], 
+                                      table_id=f"setor_ag_{label.replace(' ','_')}",
+                                      title=f"{label} — Setor — Agendamentos",
+                                      max_rows=15) +
                      "</div>")
         parts.append("<div class='section'><h3>Setor — Pacientes únicos</h3>" +
-                     df_to_html_table(setor_pac[["Setor","Pacientes únicos (Base)","Pacientes únicos (Atual)","Variação (Δ abs)","Variação (Δ %)","Marcado como discrepante?"]], 15) +
+                     df_to_html_table(setor_pac[["Setor","Pacientes únicos (Base)","Pacientes únicos (Atual)","Variação (Δ abs)","Variação (Δ %)","Marcado como discrepante?"]], 
+                                      table_id=f"setor_pac_{label.replace(' ','_')}",
+                                      title=f"{label} — Setor — Pacientes únicos",
+                                      max_rows=15) +
                      "</div>")
         parts.append("</div>")
 
         parts.append("<div class='two'>")
         parts.append("<div class='section'><h3>Convênio — Pacientes únicos</h3>" +
-                     df_to_html_table(conv_pac[["Convênio","Pacientes únicos (Base)","Pacientes únicos (Atual)","Variação (Δ abs)","Variação (Δ %)","Marcado como discrepante?"]], 15) +
+                     df_to_html_table(conv_pac[["Convênio","Pacientes únicos (Base)","Pacientes únicos (Atual)","Variação (Δ abs)","Variação (Δ %)","Marcado como discrepante?"]], 
+                                      table_id=f"conv_pac_{label.replace(' ','_')}",
+                                      title=f"{label} — Convênio — Pacientes únicos",
+                                      max_rows=15) +
                      "</div>")
         parts.append("<div class='section'><h3>Convênio — Taxa de falta</h3>" +
-                     df_to_html_table(conv_taxa[["Convênio","Taxa de falta (Base)","Taxa de falta (Atual)","Variação (Δ abs)","Marcado como discrepante?"]], 15) +
+                     df_to_html_table(conv_taxa[["Convênio","Taxa de falta (Base)","Taxa de falta (Atual)","Variação (Δ abs)","Marcado como discrepante?"]], 
+                                      table_id=f"conv_taxa_{label.replace(' ','_')}",
+                                      title=f"{label} — Convênio — Taxa de falta",
+                                      max_rows=15) +
                      "</div>")
         parts.append("</div>")
 
         parts.append("<div class='section'><h3>Por Profissional — Agendamentos e Taxa de falta</h3>" +
-                     df_to_html_table(pro[pro_cols], 15, highlight_col=highlight) +
+                     df_to_html_table(pro[pro_cols], 
+                                      table_id=f"pro_{label.replace(' ','_')}",
+                                      title=f"{label} — Por Profissional — Agendamentos e Taxa de falta",
+                                      max_rows=15,
+                                      highlight_col=highlight,) +
                      "</div>")
+        
+        # Heatmap (janela ATUAL)
+        heat = heatmap_faltas_turno_dia(df, c0, c1)
+        if heat:
+            parts.append("<div class='section'><h3>Heatmap — Taxa de falta por Turno e Dia da semana (janela atual)</h3>")
+            parts.append("<div class='muted'>Ajuda a identificar padrões recorrentes de falta por dia e turno.</div>")
+            parts.append(heat)
+            parts.append("</div>")
 
         return "\n".join(parts)
+
+
+
+
 
     # cria os painéis (1/3/6)
     for tab_id, label in tab_map:
@@ -789,12 +948,11 @@ def render_report(windows: Dict[str, WindowResult], asof: date, pct_alert_percen
         w = windows[label]
         html.append(f"<div class='tabpanel' id='{tab_id}'>")
         html.append(f"<h3>Detalhamento — {label}</h3>")
-        html.append(_render_window_detail(w, label))
+        html.append(_render_window_detail(df, w, label))
         html.append("</div>")
 
     html.append("</body></html>")
     return "\n".join(html)
-
 
 # =========================
 # PDF
@@ -807,7 +965,6 @@ def html_to_pdf(html_str: str, pdf_path: str) -> None:
         raise RuntimeError("WeasyPrint não está disponível. Rode: pip install weasyprint") from e
 
     HTML(string=html_str, base_url=os.getcwd()).write_pdf(pdf_path)
-
 
 # =========================
 # RUN
@@ -824,7 +981,7 @@ def run_report(*, asof: date, pct_discrepancy_percent: float, make_pdf: bool = T
     for label, days in WINDOWS_DAYS.items():
         windows[label] = build_window(df, asof, label, days)
 
-    html = render_report(windows, asof, pct_alert_percent=pct_discrepancy_percent)
+    html = render_report(df, windows, asof, pct_alert_percent=pct_discrepancy_percent)
 
     out_dir = os.getenv("OUT_DIR", ".")
     os.makedirs(out_dir, exist_ok=True)
@@ -841,7 +998,6 @@ def run_report(*, asof: date, pct_discrepancy_percent: float, make_pdf: bool = T
         result["pdf"] = pdf_path
 
     return result
-
 
 if __name__ == "__main__":
     ASOF = date(2025, 12, 31)
@@ -861,3 +1017,4 @@ if __name__ == "__main__":
     paths = run_report(asof=ASOF, pct_discrepancy_percent=DISCREPANCY_PERCENT, make_pdf=False)
     print(f"OK! HTML: {paths['html']}")
     print(f"OK! PDF:  {paths.get('pdf', '—')}")
+
