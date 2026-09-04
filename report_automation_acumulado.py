@@ -49,7 +49,7 @@ DATE_COL     = "Data"
 PATIENT_COL  = "Atendido"
 PRO_COL      = "Profissional"
 SECTOR_COL   = "Setor"
-INSURANCE_COL = "Convênio"
+INSURANCE_COL = "Convênio.1"
 SHIFT_COL    = "Turno"
 ABSENCE_COL  = "Falta"
 
@@ -1187,14 +1187,14 @@ def run_report(
     out_dir   = os.getenv("OUT_DIR", ".")
     os.makedirs(out_dir, exist_ok=True)
 
-    html_path = os.path.join(out_dir, f"relatorio_discrepancias_{asof.isoformat()}.html")
+    html_path = os.path.join(out_dir, f"relatorio_discrepancias_{asof.isoformat()}_acumulado.html")
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(html_str)
 
     result = {"html": html_path}
 
     if make_pdf:
-        pdf_path = os.path.join(out_dir, f"relatorio_discrepancias_{asof.isoformat()}.pdf")
+        pdf_path = os.path.join(out_dir, f"relatorio_discrepancias_{asof.isoformat()}_acumulado.pdf")
         html_to_pdf(html_str, pdf_path)
         result["pdf"] = pdf_path
 
@@ -1206,7 +1206,7 @@ def run_report(
 # =========================
 
 if __name__ == "__main__":
-    ASOF                = date(2026, 6, 30)
+    ASOF                = date(2026, 8, 31)
     DISCREPANCY_PERCENT = 25.0
 
     paths = run_report(
